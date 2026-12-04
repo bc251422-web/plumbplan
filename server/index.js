@@ -9,6 +9,18 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json());
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
+// ---------- timezone-safe date helpers (machine runs at UTC+8, Malaysia) ----------
+
+// Local calendar date (YYYY-MM-DD) regardless of server timezone.
+function localTodayStr(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+const toMin = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+const toHM = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
 // ---------- validation helpers ----------
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -194,7 +206,7 @@ app.delete('/api/appointments/:id', (req, res) => {
 // ---------- dashboard ----------
 
 app.get('/api/dashboard', (req, res) => {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localTodayStr();
   const counts = {};
   for (const s of STATUSES) {
     counts[s.toLowerCase().replace(/\s+/g, '_')] =
@@ -203,7 +215,8 @@ app.get('/api/dashboard', (req, res) => {
   const todays = db.prepare(`SELECT * FROM appointments WHERE date = ? ORDER BY start_time`).all(today).map(rowToAppt);
   const upcoming = db.prepare(`SELECT * FROM appointments WHERE date > ? AND status NOT IN ('Completed','Cancelled') ORDER BY date, start_time LIMIT 10`).all(today).map(rowToAppt);
   const now = new Date();
-  const next = todays.find(a => a.start_time > now.toTimeString().slice(0, 5) && !['Completed', 'Cancelled'].includes(a.status));
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const next = todays.find(a => toMin(a.start_time) > nowMin && !['Completed', 'Cancelled'].includes(a.status));
   res.json({ date: today, counts: { total: todays.length, ...counts }, today: todays, next: next || null, upcoming });
 });
 
@@ -277,9 +290,67 @@ app.post('/api/plan/group', (req, res) => {
   });
 });
 
+// Travel-aware clash detection for one day's appointments.
+// Flags (a) direct time overlaps including job duration, and (b) too-tight gaps:
+// when the free gap between two jobs is shorter than the road travel time
+// between them, the schedule is unrealistic.
+async function detectClashes(rows, newAppt = null) {
+  const list = newAppt ? [...rows, { ...newAppt, customer_name: newAppt.customer_name || 'New appointment' }] : rows;
+  const active = list.filter(a => a.status !== 'Cancelled');
+  const clashes = { overlaps: [], tight_gaps: [], routing_available: false };
+
+  // 1) direct overlap of [start, start+duration]
+  const sorted = [...active].sort((a, b) => toMin(a.start_time) - toMin(b.start_time));
+  for (let i = 0; i < sorted.length; i++) {
+    const a = sorted[i];
+    const aEnd = toMin(a.start_time) + a.duration_minutes;
+    for (let j = i + 1; j < sorted.length; j++) {
+      const b = sorted[j];
+      if (toMin(b.start_time) < aEnd) {
+        clashes.overlaps.push({
+          a: { id: a.id, customer_name: a.customer_name, start_time: a.start_time, duration_minutes: a.duration_minutes },
+          b: { id: b.id, customer_name: b.customer_name, start_time: b.start_time, duration_minutes: b.duration_minutes }
+        });
+      } else break;
+    }
+  }
+
+  // 2) travel-time check on consecutive jobs (road routing when available)
+  const consecutive = [];
+  for (let i = 0; i + 1 < sorted.length; i++) consecutive.push([sorted[i], sorted[i + 1]]);
+  const pairs = consecutive.filter(([a, b]) => a.lat != null && b.lat != null);
+  if (pairs.length) {
+    try {
+      const durations = await osrmTable(pairs.map(([a, b]) => [a, b]).flat().map(c => ({ lat: c.lat, lng: c.lng })));
+      // osrmTable returns one matrix for all coords; consecutive pairs share indices (0,1), (1,2)...
+      const coords = pairs.map(([a, b]) => [a, b]).flat();
+      let idx = 0;
+      for (let p = 0; p < pairs.length; p++) {
+        const [a, b] = pairs[p];
+        const travel = durations[idx][idx + 1];
+        idx += 2;
+        const gap = toMin(b.start_time) - (toMin(a.start_time) + a.duration_minutes);
+        if (gap < travel) {
+          clashes.tight_gaps.push({
+            after: a.customer_name, before: b.customer_name,
+            gap_minutes: gap, travel_minutes: travel
+          });
+        }
+      }
+      clashes.routing_available = true;
+    } catch (e) {
+      clashes.routing_available = false;
+    }
+  }
+  return clashes;
+}
+
 // 10-minute detour recommendation for a NEW appointment against an existing day's route.
+// Verdict combines BOTH the route check (extra driving <= 10 min) and the schedule check
+// (no clash / enough travel time). A job that saves driving but clashes in time is NOT
+// recommended outright.
 app.post('/api/plan/detour', async (req, res) => {
-  const { date, lat, lng, duration_minutes, start_time, id } = req.body || {};
+  const { date, lat, lng, duration_minutes, start_time, id, customer_name } = req.body || {};
   if (!DATE_RE.test(String(date || ''))) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
   if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) return res.status(400).json({ error: 'lat and lng are required for the new appointment' });
 
@@ -287,30 +358,27 @@ app.post('/api/plan/detour', async (req, res) => {
   const rows = db.prepare(`SELECT * FROM appointments WHERE date = ? AND status != 'Cancelled' AND id != COALESCE(?, -1)`).all(date, id || null).map(rowToAppt);
   const withCoords = rows.filter(r => r.lat != null && r.lng != null);
 
-  // overlap check (time-based, independent of routing)
-  const overlaps = [];
-  if (start_time && TIME_RE.test(String(start_time))) {
-    const toMin = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-    const ns = toMin(start_time), ne = ns + newDur;
-    for (const r of rows) {
-      const rs = toMin(r.start_time), re = rs + r.duration_minutes;
-      if (ns < re && rs < ne) overlaps.push(r);
-    }
-  }
+  // clash detection including the new appointment (time + travel)
+  const newAppt = start_time && TIME_RE.test(String(start_time))
+    ? { id: id || 'new', customer_name: customer_name || 'New appointment', start_time, duration_minutes: newDur, status: 'Pending', lat: Number(lat), lng: Number(lng) }
+    : null;
+  const clashes = newAppt ? await detectClashes(rows, newAppt) : { overlaps: [], tight_gaps: [], routing_available: false };
+  const hasScheduleProblem = clashes.overlaps.length > 0 || clashes.tight_gaps.length > 0;
 
   if (withCoords.length === 0) {
     return res.json({
       routing_available: false,
-      base_route_minutes: null, best_insertion: null, extra_minutes: null,
-      recommendation: 'no_existing_route',
-      message: 'No located appointments on this date, so there is no route to compare against. The appointment can be scheduled freely.',
-      overlaps
+      base_route_minutes: null, with_new_minutes: null, extra_minutes: null,
+      recommendation: hasScheduleProblem ? 'schedule_conflict' : 'no_existing_route',
+      message: hasScheduleProblem
+        ? 'No located appointments on this date, but the requested time clashes with existing bookings (see conflicts below).'
+        : 'No located appointments on this date, so there is no route to compare against. The appointment can be scheduled freely.',
+      clashes
     });
   }
 
   const coords = [...withCoords.map(r => ({ lat: r.lat, lng: r.lng })), { lat: Number(lat), lng: Number(lng) }];
-  const n = coords.length;
-  const newIndex = n - 1;
+  const newIndex = coords.length - 1;
 
   try {
     const durations = await osrmTable(coords); // minutes, n x n
@@ -330,8 +398,13 @@ app.post('/api/plan/detour', async (req, res) => {
     const extra = best.minutes - baseMinutes;
     let recommendation, message;
     if (extra <= 10) {
-      recommendation = 'recommend';
-      message = `Adding this job adds only ${extra} min of extra driving to the day's route (${best.pos === 0 ? 'before the first job' : best.pos === baseOrder.length ? 'after the last job' : 'between existing jobs'}). Good to add on this date.`;
+      if (hasScheduleProblem) {
+        recommendation = 'schedule_conflict';
+        message = `The route fits (only ${extra} min extra driving), but the requested time does not work — see the conflicts below. Choose a different start time.`;
+      } else {
+        recommendation = 'recommend';
+        message = `Adding this job adds only ${extra} min of extra driving to the day's route (${best.pos === 0 ? 'before the first job' : best.pos === baseOrder.length ? 'after the last job' : 'between existing jobs'}). Good to add on this date.`;
+      }
     } else if (extra <= 20) {
       recommendation = 'caution';
       message = `Adding this job adds ${extra} min of extra driving to the day's route — above the 10-minute rule. Consider another day or a different grouping.`;
@@ -348,16 +421,110 @@ app.post('/api/plan/detour', async (req, res) => {
       insertion_position: best.pos,
       recommendation,
       message,
-      overlaps,
+      clashes,
       source: 'OSRM road routing'
     });
   } catch (e) {
     res.json({
       routing_available: false,
-      recommendation: 'unavailable',
+      recommendation: hasScheduleProblem ? 'schedule_conflict' : 'unavailable',
       message: `Road routing is unavailable right now (${e.message}). The detour time could not be calculated — please check the distance manually on the map before deciding.`,
-      overlaps
+      clashes
     });
+  }
+});
+
+// Suggested sequence for a day: order jobs by road travel (nearest-neighbour from the
+// earliest job), report per-leg travel times and any schedule problems. Read-only —
+// applying the order is a separate, explicit approval step (/api/plan/apply-order).
+app.post('/api/plan/suggest', async (req, res) => {
+  const { date } = req.body || {};
+  if (!DATE_RE.test(String(date || ''))) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+
+  const rows = db.prepare(`SELECT * FROM appointments WHERE date = ? AND status != 'Cancelled'`).all(date).map(rowToAppt);
+  const located = rows.filter(r => r.lat != null && r.lng != null);
+  const unlocated = rows.filter(r => r.lat == null || r.lng == null);
+
+  if (located.length === 0) {
+    return res.json({ suggested: [], unlocated, clashes: await detectClashes(rows), routing_available: false, note: 'No located appointments for this date.' });
+  }
+
+  try {
+    const durations = await osrmTable(located.map(r => ({ lat: r.lat, lng: r.lng })));
+
+    // current order (by start_time) and its total driving
+    const currentOrder = located.map((r, i) => i);
+    const currentMinutes = routeMinutes(currentOrder, durations);
+
+    // nearest-neighbour route starting from the earliest-start job
+    const startIdx = located.reduce((best, r, i) => toMin(r.start_time) < toMin(located[best].start_time) ? i : best, 0);
+    const unvisited = new Set(currentOrder.filter(i => i !== startIdx));
+    const suggestedOrder = [startIdx];
+    while (unvisited.size) {
+      const last = suggestedOrder[suggestedOrder.length - 1];
+      let nextIdx = null, nextMin = Infinity;
+      for (const i of unvisited) {
+        if (durations[last][i] < nextMin) { nextMin = durations[last][i]; nextIdx = i; }
+      }
+      suggestedOrder.push(nextIdx);
+      unvisited.delete(nextIdx);
+    }
+    const suggestedMinutes = routeMinutes(suggestedOrder, durations);
+
+    const clashes = await detectClashes(rows);
+
+    res.json({
+      routing_available: true,
+      current_order: currentOrder.map(i => located[i]),
+      current_minutes: currentMinutes,
+      suggested_order: suggestedOrder.map(i => located[i]),
+      suggested_minutes: suggestedMinutes,
+      saves_minutes: currentMinutes - suggestedMinutes,
+      legs: suggestedOrder.slice(0, -1).map((i, k) => ({
+        from: located[i].customer_name, to: located[suggestedOrder[k + 1]].customer_name,
+        travel_minutes: durations[i][suggestedOrder[k + 1]]
+      })),
+      unlocated,
+      clashes,
+      source: 'OSRM road routing'
+    });
+  } catch (e) {
+    res.json({
+      routing_available: false,
+      suggested: [],
+      current_order: located,
+      unlocated,
+      clashes: await detectClashes(rows),
+      note: `Road routing unavailable (${e.message}). Sequence shown by start time only; travel times unknown.`
+    });
+  }
+});
+
+function routeMinutes(order, durations) {
+  let m = 0;
+  for (let i = 0; i + 1 < order.length; i++) m += durations[order[i]][order[i + 1]];
+  return m;
+}
+
+// Apply a suggested/approved visiting order (explicit user approval only —
+// appointment start times are NEVER modified automatically).
+app.post('/api/plan/apply-order', (req, res) => {
+  const { date, ids } = req.body || {};
+  if (!DATE_RE.test(String(date || ''))) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+  if (!Array.isArray(ids) || !ids.every(Number.isInteger)) return res.status(400).json({ error: 'ids must be an array of appointment ids' });
+
+  const stmt = db.prepare(`UPDATE appointments SET route_order = ?, updated_at = datetime('now') WHERE id = ? AND date = ?`);
+  db.exec('BEGIN');
+  try {
+    ids.forEach((id, i) => {
+      const r = stmt.run(i + 1, id, date);
+      if (r.changes === 0) throw new Error(`Appointment ${id} not found on ${date}`);
+    });
+    db.exec('COMMIT');
+    res.json({ ok: true, applied: ids.length });
+  } catch (e) {
+    db.exec('ROLLBACK');
+    res.status(404).json({ error: e.message });
   }
 });
 

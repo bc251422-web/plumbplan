@@ -35,7 +35,15 @@ function fmtDuration(min) {
 function todayStr(offsetDays = 0) {
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);
-  return d.toISOString().slice(0, 10);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+// Date arithmetic in LOCAL time — never through toISOString (UTC), which
+// off-by-ones anything after ~4pm at UTC+8.
+function addDaysLocal(dateStr, n) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + n);
+  return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
 }
 
 /* ---------------- navigation ---------------- */
@@ -86,7 +94,7 @@ async function loadDashboard() {
 }
 
 function apptRow(a) {
-  return `<div class="appt-item" data-id="${a.id}">
+  return `<div class="appt-item" data-id="${a.id}" data-status="${esc(a.status)}">
     <div class="appt-time">${esc(a.start_time)}<span class="dur">${fmtDuration(a.duration_minutes)}</span></div>
     <div class="appt-main">
       <span class="name">${esc(a.customer_name)}</span> <span class="badge ${STATUS_CLASS[a.status]}">${esc(a.status)}</span>
@@ -95,7 +103,7 @@ function apptRow(a) {
     </div>
     <div class="appt-actions">
       <button class="btn btn-sm btn-ghost act-edit">Edit</button>
-      <button class="btn btn-sm btn-ghost act-status">Status</button>
+      <button class="btn btn-sm btn-ghost act-status" title="Pending → Confirmed → In Progress → Completed">Status</button>
       <button class="btn btn-sm btn-danger act-del">Delete</button>
     </div>
   </div>`;
@@ -111,10 +119,16 @@ function bindApptActions() {
 }
 
 async function cycleStatus(id, item) {
-  const order = ['Pending', 'Confirmed', 'In Progress', 'Completed'];
-  const current = item.querySelector('.badge')?.textContent.trim();
-  if (current === 'Completed') { toast('Job already completed'); return; }
-  const next = order[(order.indexOf(current) + 1) % order.length] || 'Pending';
+  const current = item.dataset.status || 'Pending';
+  const flow = {
+    'Pending': 'Confirmed',
+    'Confirmed': 'In Progress',
+    'In Progress': 'Completed',
+    'Completed': null,       // completed jobs stay completed
+    'Cancelled': 'Pending'   // reactivating a cancelled job is a deliberate act
+  };
+  const next = flow[current] === undefined ? 'Pending' : flow[current];
+  if (!next) { toast('Job already completed'); return; }
   try {
     await API.patch(`/api/appointments/${id}/status`, { status: next });
     toast(`Status changed to ${next}`);
@@ -266,10 +280,11 @@ async function doGeocodeSearch(query, resultsSel, onPick) {
 const cal = { view: 'day', date: todayStr(), weekStart: null };
 
 function calLabel() {
-  const d = new Date(cal.date + 'T00:00:00');
-  if (cal.view === 'day') return d.toLocaleDateString('en-MY', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-  const ws = new Date(cal.weekStart + 'T00:00:00');
-  const we = new Date(cal.weekStart); we.setDate(we.getDate() + 6);
+  const [y, m, d] = cal.date.split('-').map(Number);
+  const dLocal = new Date(y, m - 1, d);
+  if (cal.view === 'day') return dLocal.toLocaleDateString('en-MY', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const ws = new Date(...cal.weekStart.split('-').map((v, i) => i === 1 ? Number(v) - 1 : Number(v)));
+  const we = new Date(ws); we.setDate(we.getDate() + 6);
   return `${ws.getDate()} ${ws.toLocaleString('en', { month: 'short' })} – ${we.getDate()} ${we.toLocaleString('en', { month: 'short' })} ${we.getFullYear()}`;
 }
 
@@ -290,16 +305,15 @@ async function loadCalendar() {
 }
 
 function mondayOf(dateStr) {
-  const d = new Date(dateStr + 'T00:00:00');
-  const day = (d.getDay() + 6) % 7; // Monday = 0
-  d.setDate(d.getDate() - day);
-  return d.toISOString().slice(0, 10);
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const day = (dt.getDay() + 6) % 7; // Monday = 0
+  dt.setDate(dt.getDate() - day);
+  return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
 }
 
 function addDays(dateStr, n) {
-  const d = new Date(dateStr + 'T00:00:00');
-  d.setDate(d.getDate() + n);
-  return d.toISOString().slice(0, 10);
+  return addDaysLocal(dateStr, n);
 }
 
 function toMin(t) { return Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)); }
@@ -344,8 +358,9 @@ function renderWeekView(allAppts) {
     const ds = addDays(cal.weekStart, i);
     const dayAppts = allAppts.filter(a => a.date === ds && a.status !== 'Cancelled');
     const overlaps = findOverlaps(dayAppts);
-    const d = new Date(ds + 'T00:00:00');
-    html += `<div class="cal-week-col"><div class="wd">${weekDays[i]}<div class="d">${d.getDate()}</div></div>`;
+    const [y, m, d] = ds.split('-').map(Number);
+    const dLocal = new Date(y, m - 1, d);
+    html += `<div class="cal-week-col"><div class="wd">${weekDays[i]}<div class="d">${dLocal.getDate()}</div></div>`;
     dayAppts.sort((a, b) => a.start_time.localeCompare(b.start_time));
     dayAppts.forEach((a, j) => {
       html += `<div class="cal-week-event ${overlaps[j] ? 'overlap' : ''}" data-id="${a.id}">
@@ -453,7 +468,7 @@ $('#planDate').value = todayStr();
 $('#detourDate').value = todayStr();
 
 $('#btnPlanGroup').addEventListener('click', loadPlannerGroups);
-$('#btnPlanRoute').addEventListener('click', showPlannerRoute);
+$('#btnPlanRoute').addEventListener('click', showPlannerSuggest);
 
 async function loadPlannerGroups() {
   const date = $('#planDate').value;
@@ -484,8 +499,7 @@ async function loadPlannerGroups() {
     $$('.pg-book').forEach(btn => {
       btn.addEventListener('click', () => {
         if (mapObj) { mapObj.setView([btn.dataset.lat, btn.dataset.lng], 13); }
-        $$('.nav-link').forEach(l => l.classList.toggle('active', l.dataset.page === 'map'));
-        $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-map'));
+        switchPage('map');
         loadMap();
       });
     });
@@ -495,34 +509,162 @@ async function loadPlannerGroups() {
   }
 }
 
-async function showPlannerRoute() {
+function switchPage(page) {
+  $$('.nav-link').forEach(l => l.classList.toggle('active', l.dataset.page === page));
+  $$('.page').forEach(p => p.classList.toggle('active', p.id === `page-${page}`));
+}
+
+// Suggested visiting sequence with road travel legs; apply only on explicit approval.
+async function showPlannerSuggest() {
   const date = $('#planDate').value;
   if (!date) { toast('Pick a date first', true); return; }
-  $('#planStatus').textContent = 'Calculating route…';
+  $('#planStatus').textContent = 'Calculating best sequence…';
   try {
-    const plan = await API.post('/api/plan/route', { date });
+    const plan = await API.post('/api/plan/suggest', { date });
     $('#planStatus').textContent = '';
-    let html = '';
-    if (plan.route) {
-      html = `<div class="card"><h2>Route for ${esc(date)}</h2>
-        <p><strong>${plan.route.durationMinutes} minutes</strong> driving, ${plan.route.distanceKm} km, ${plan.appointments.filter(a => a.lat != null).length} stops (${esc(plan.source)}).</p>
-        <ol>${plan.appointments.filter(a => a.lat != null).map(a => `<li>${esc(a.start_time)} — ${esc(a.customer_name)}, ${esc(a.area || '')}</li>`).join('')}</ol>
-        <p class="muted">View it on the <a href="#" class="goto-map">Map page</a>. Confirmed appointment times are never changed automatically.</p></div>`;
+
+    let html = `<div class="card suggest-card"><h2>Suggested route for ${esc(date)}</h2>`;
+
+    if (plan.routing_available) {
+      html += `<div class="suggest-summary">
+        <span>Current order: <strong>${plan.current_minutes} min</strong> driving</span>
+        <span>Suggested order: <strong>${plan.suggested_minutes} min</strong> driving</span>
+        <span class="${plan.saves_minutes > 0 ? 'save' : ''}">${plan.saves_minutes > 0 ? 'Saves ' + plan.saves_minutes + ' min' : 'No saving'}</span>
+      </div>`;
+
+      html += '<ol class="suggest-list">';
+      plan.suggested_order.forEach((a, i) => {
+        const leg = plan.legs?.find(l => l.from === a.customer_name);
+        html += `<li class="suggest-item">
+          <span class="suggest-n">${i + 1}</span>
+          <span class="suggest-time">${esc(a.start_time)}</span>
+          <span class="suggest-main"><strong>${esc(a.customer_name)}</strong> — ${esc(a.job_description)}<br>
+          <span class="muted">📍 ${esc(a.area || '')} · job ${fmtDuration(a.duration_minutes)}</span></span>
+          <span class="badge ${STATUS_CLASS[a.status]}">${esc(a.status)}</span>
+          <span class="suggest-controls">
+            <button class="btn btn-sm btn-ghost sug-up" data-id="${a.id}" title="Move up">▲</button>
+            <button class="btn btn-sm btn-ghost sug-down" data-id="${a.id}" title="Move down">▼</button>
+          </span>
+        </li>`;
+        if (i < plan.suggested_order.length - 1) {
+          const next = plan.suggested_order[i + 1];
+          const legInfo = plan.legs?.find(l => l.from === a.customer_name && l.to === next.customer_name);
+          html += `<div class="suggest-leg">🚗 ${legInfo ? legInfo.travel_minutes + ' min drive' : 'travel time unknown'}</div>`;
+        }
+      });
+      html += '</ol>';
+      html += `<div class="suggest-actions">
+        <button class="btn btn-primary" id="btnApplyOrder">✓ Apply this order</button>
+        <button class="btn btn-ghost" id="btnRejectOrder">✗ Keep current order</button>
+      </div>
+      <p class="muted" style="margin-top:10px">Applying the order only saves the visiting sequence for the map. Appointment start times are never changed automatically.</p>`;
+
+      if (plan.clashes?.overlaps?.length) {
+        html += `<div class="detour-verdict caution"><strong>⚠ Overlapping appointments</strong>${plan.clashes.overlaps.map(o =>
+          `${esc(o.a.customer_name)} (${esc(o.a.start_time)}) and ${esc(o.b.customer_name)} (${esc(o.b.start_time)})`).join('; ')}</div>`;
+      }
+      if (plan.clashes?.tight_gaps?.length) {
+        html += `<div class="detour-verdict caution"><strong>⚠ Not enough travel time</strong>${plan.clashes.tight_gaps.map(g =>
+          `After ${esc(g.after)}: only ${g.gap_minutes} min free but ${g.travel_minutes} min drive to ${esc(g.before)}`).join('; ')}</div>`;
+      }
+      if (plan.clashes && !plan.clashes.routing_available && !plan.clashes.tight_gaps.length) {
+        html += '<p class="muted">Travel-time check unavailable for this date.</p>';
+      }
     } else {
-      html = `<div class="card"><h2>Route for ${esc(date)}</h2><p class="muted">${esc(plan.note || 'Route unavailable.')}</p></div>`;
+      html += `<p class="muted">${esc(plan.note || 'Routing unavailable.')}</p>`;
+      if (plan.clashes?.overlaps?.length) {
+        html += `<div class="detour-verdict caution"><strong>⚠ Overlapping appointments</strong>${plan.clashes.overlaps.map(o =>
+          `${esc(o.a.customer_name)} (${esc(o.a.start_time)}) and ${esc(o.b.customer_name)} (${esc(o.b.start_time)})`).join('; ')}</div>`;
+      }
     }
+
+    if (plan.unlocated?.length) {
+      html += `<p class="muted">${plan.unlocated.length} appointment(s) without a map pin were not included.</p>`;
+    }
+    html += `<p class="muted" style="margin-top:8px">View on the <a href="#" class="goto-map">Map page</a>.</p></div>`;
+
     $('#plannerResults').innerHTML = html;
-    $('.goto-map')?.addEventListener('click', (e) => {
-      e.preventDefault();
-      $$('.nav-link').forEach(l => l.classList.toggle('active', l.dataset.page === 'map'));
-      $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-map'));
-      $('#mapDate').value = date;
-      loadMap();
-    });
+    bindSuggestControls(plan, date);
   } catch (e) {
     $('#planStatus').textContent = '';
     toast(e.message, true);
   }
+}
+
+function bindSuggestControls(plan, date) {
+  // manual reorder: swap in the local copy, re-render
+  const order = [...(plan.suggested_order || [])];
+  const reorder = async () => {
+    $$('.suggest-item').forEach((el, i) => {
+      el.querySelector('.suggest-n').textContent = i + 1;
+    });
+    // refresh leg labels after reorder is approximate until recalculated; keep simple
+  };
+  $$('.sug-up').forEach(btn => btn.addEventListener('click', () => {
+    const idx = order.findIndex(a => a.id === Number(btn.dataset.id));
+    if (idx > 0) {
+      [order[idx - 1], order[idx]] = [order[idx], order[idx - 1]];
+      rerenderSuggestList(order, plan);
+    }
+  }));
+  $$('.sug-down').forEach(btn => btn.addEventListener('click', () => {
+    const idx = order.findIndex(a => a.id === Number(btn.dataset.id));
+    if (idx >= 0 && idx < order.length - 1) {
+      [order[idx + 1], order[idx]] = [order[idx], order[idx + 1]];
+      rerenderSuggestList(order, plan);
+    }
+  }));
+
+  $('#btnApplyOrder')?.addEventListener('click', async () => {
+    try {
+      await API.post('/api/plan/apply-order', { date, ids: order.map(a => a.id) });
+      toast('Route order applied. Start times untouched.');
+      showPlannerSuggest();
+    } catch (e) { toast(e.message, true); }
+  });
+  $('#btnRejectOrder')?.addEventListener('click', () => {
+    $('#plannerResults').innerHTML = '';
+    toast('Suggestion dismissed — nothing changed');
+  });
+
+  $('.goto-map')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    switchPage('map');
+    $('#mapDate').value = date;
+    loadMap();
+  });
+}
+
+function rerenderSuggestList(order, plan) {
+  const list = $('.suggest-list');
+  if (!list) return;
+  let html = '';
+  order.forEach((a, i) => {
+    html += `<li class="suggest-item">
+      <span class="suggest-n">${i + 1}</span>
+      <span class="suggest-time">${esc(a.start_time)}</span>
+      <span class="suggest-main"><strong>${esc(a.customer_name)}</strong> — ${esc(a.job_description)}<br>
+      <span class="muted">📍 ${esc(a.area || '')} · job ${fmtDuration(a.duration_minutes)}</span></span>
+      <span class="badge ${STATUS_CLASS[a.status]}">${esc(a.status)}</span>
+      <span class="suggest-controls">
+        <button class="btn btn-sm btn-ghost sug-up" data-id="${a.id}" title="Move up">▲</button>
+        <button class="btn btn-sm btn-ghost sug-down" data-id="${a.id}" title="Move down">▼</button>
+      </span>
+    </li>`;
+    if (i < order.length - 1) {
+      html += `<div class="suggest-leg muted">travel time recalculated on apply</div>`;
+    }
+  });
+  list.innerHTML = html;
+  // rebind on the fresh DOM; order is the live array, swaps mutate it in place
+  $$('.sug-up').forEach(btn => btn.addEventListener('click', () => {
+    const idx = order.findIndex(a => a.id === Number(btn.dataset.id));
+    if (idx > 0) { [order[idx - 1], order[idx]] = [order[idx], order[idx - 1]]; rerenderSuggestList(order, plan); }
+  }));
+  $$('.sug-down').forEach(btn => btn.addEventListener('click', () => {
+    const idx = order.findIndex(a => a.id === Number(btn.dataset.id));
+    if (idx >= 0 && idx < order.length - 1) { [order[idx + 1], order[idx]] = [order[idx], order[idx + 1]]; rerenderSuggestList(order, plan); }
+  }));
 }
 
 /* ---------------- 10-minute detour check ---------------- */
@@ -550,19 +692,25 @@ $('#btnDetourCheck').addEventListener('click', async () => {
       lat: detourGeocode.lat,
       lng: detourGeocode.lng,
       duration_minutes: Number($('#detourDuration').value) || 60,
-      start_time: $('#detourTime').value || undefined
+      start_time: $('#detourTime').value || undefined,
+      customer_name: $('#detourName').value.trim() || undefined
     });
 
     let html = '';
     if (!data.routing_available) {
       if (data.recommendation === 'no_existing_route') {
         html = `<div class="detour-verdict recommend"><strong>✅ No existing route on this date</strong>${esc(data.message)}</div>`;
+      } else if (data.recommendation === 'schedule_conflict') {
+        html = `<div class="detour-verdict caution"><strong>⚠ Time problem</strong>${esc(data.message)}</div>`;
       } else {
         html = `<div class="detour-verdict unavailable"><strong>⚠ Routing unavailable</strong>${esc(data.message)}</div>`;
       }
     } else {
-      const cls = data.recommendation === 'recommend' ? 'recommend' : (data.recommendation === 'caution' ? 'caution' : 'another_day');
+      const cls = data.recommendation === 'recommend' ? 'recommend'
+        : data.recommendation === 'schedule_conflict' ? 'caution'
+        : data.recommendation === 'caution' ? 'caution' : 'another_day';
       const title = data.recommendation === 'recommend' ? '✅ Recommended — fits the route'
+        : data.recommendation === 'schedule_conflict' ? '⚠ Fits the route, but the time does not work'
         : data.recommendation === 'caution' ? '⚠ Over the 10-minute rule'
         : '❌ Too far — schedule another day';
       html = `<div class="detour-verdict ${cls}"><strong>${title}</strong>${esc(data.message)}
@@ -573,15 +721,42 @@ $('#btnDetourCheck').addEventListener('click', async () => {
         </div></div>`;
     }
 
-    if (data.overlaps?.length) {
-      html += `<div class="detour-verdict caution" style="margin-top:10px"><strong>⚠ Time conflict</strong>
-        This time overlaps with: ${data.overlaps.map(o => `${esc(o.customer_name)} (${esc(o.start_time)}, ${fmtDuration(o.duration_minutes)})`).join(', ')}.
-        Consider a different start time.</div>`;
-    } else if ($('#detourTime').value) {
-      html += `<p class="muted" style="margin-top:8px">No time overlap with existing appointments on this date.</p>`;
+    if (data.clashes?.overlaps?.length) {
+      html += `<div class="detour-verdict caution" style="margin-top:10px"><strong>⚠ Overlaps an existing booking</strong>
+        ${data.clashes.overlaps.map(o => `${esc(o.b.customer_name)} (${esc(o.b.start_time)}, ${fmtDuration(o.b.duration_minutes)})`).join(', ')}. Pick a different start time.</div>`;
+    }
+    if (data.clashes?.tight_gaps?.length) {
+      html += `<div class="detour-verdict caution" style="margin-top:10px"><strong>⚠ Not enough travel time</strong>
+        ${data.clashes.tight_gaps.map(g => `Only ${g.gap_minutes} min free between jobs but ${g.travel_minutes} min needed to drive there`).join('; ')}.</div>`;
+    }
+    if (!data.clashes?.overlaps?.length && !data.clashes?.tight_gaps?.length && $('#detourTime').value) {
+      html += `<p class="muted" style="margin-top:8px">✓ No time clash, including travel time between jobs.</p>`;
+    }
+
+    // decision buttons: create the appointment here (approved) or dismiss (rejected)
+    if (data.recommendation === 'recommend' && !data.clashes?.overlaps?.length && !data.clashes?.tight_gaps?.length) {
+      html += `<div class="suggest-actions" style="margin-top:12px">
+        <button class="btn btn-primary" id="btnDetourAccept">✓ Save this appointment</button>
+        <button class="btn btn-ghost" id="btnDetourReject">✗ Not now</button>
+      </div>`;
     }
 
     result.innerHTML = html;
+
+    $('#btnDetourAccept')?.addEventListener('click', () => {
+      openAppointmentForm(null, { date });
+      $('#fName').value = $('#detourName').value.trim();
+      $('#fAddress').value = detourGeocode.label;
+      if (pendingGeocode === null) pendingGeocode = detourGeocode;
+      $('#fGeoResults').innerHTML = `<div class="geo-result" style="background:var(--blue-light)">📍 Pinned: ${esc(detourGeocode.label)}</div>`;
+      if ($('#detourTime').value) $('#fTime').value = $('#detourTime').value;
+      $('#fDuration').value = Number($('#detourDuration').value) || 60;
+      toast('Details copied — please add the phone number and job description, then save');
+    });
+    $('#btnDetourReject')?.addEventListener('click', () => {
+      result.innerHTML = '';
+      toast('Suggestion rejected — nothing saved');
+    });
   } catch (e) {
     result.innerHTML = `<div class="detour-verdict unavailable"><strong>⚠ Check failed</strong>${esc(e.message)}</div>`;
   }
