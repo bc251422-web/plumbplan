@@ -1,0 +1,8 @@
+node_modules/
+server/plumbplan.db
+server/plumbplan.db-wal
+server/plumbplan.db-shm
+*.log
+.env
+.ilmucode-token
+.ghtoken*

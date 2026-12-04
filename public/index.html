@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PlumbPlan</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app">
+    <nav class="sidebar">
+      <div class="brand">
+        <span class="brand-icon">🔧</span>
+        <span class="brand-name">PlumbPlan</span>
+      </div>
+      <ul class="nav-list">
+        <li><a href="#" data-page="dashboard" class="nav-link active">Dashboard</a></li>
+        <li><a href="#" data-page="appointments" class="nav-link">Appointments</a></li>
+        <li><a href="#" data-page="calendar" class="nav-link">Calendar</a></li>
+        <li><a href="#" data-page="planner" class="nav-link">Smart Planner</a></li>
+        <li><a href="#" data-page="customers" class="nav-link">Customers</a></li>
+        <li><a href="#" data-page="map" class="nav-link">Map</a></li>
+      </ul>
+      <button id="btnNewAppointment" class="btn btn-primary btn-block">+ New Appointment</button>
+    </nav>
+
+    <main class="content">
+      <!-- DASHBOARD -->
+      <section id="page-dashboard" class="page active">
+        <header class="page-header">
+          <h1>Dashboard</h1>
+          <p class="muted" id="dashDate"></p>
+        </header>
+        <div class="stat-grid">
+          <div class="stat-card"><span class="stat-num" id="statTotal">0</span><span class="stat-label">Total Today</span></div>
+          <div class="stat-card stat-pending"><span class="stat-num" id="statPending">0</span><span class="stat-label">Pending</span></div>
+          <div class="stat-card stat-confirmed"><span class="stat-num" id="statConfirmed">0</span><span class="stat-label">Confirmed</span></div>
+          <div class="stat-card stat-completed"><span class="stat-num" id="statCompleted">0</span><span class="stat-label">Completed</span></div>
+        </div>
+        <div class="card next-appointment" id="nextAppointmentCard">
+          <h2>Next Appointment</h2>
+          <div id="nextAppointment" class="muted">No more appointments today.</div>
+        </div>
+        <div class="card">
+          <h2>Today's Jobs</h2>
+          <div id="todayList" class="appt-list"></div>
+        </div>
+        <div class="card">
+          <h2>Upcoming</h2>
+          <div id="upcomingList" class="appt-list"></div>
+        </div>
+      </section>
+
+      <!-- APPOINTMENTS -->
+      <section id="page-appointments" class="page">
+        <header class="page-header">
+          <h1>Appointments</h1>
+          <div class="filters">
+            <input type="date" id="filterDate" class="input" title="Filter by date">
+            <select id="filterStatus" class="input">
+              <option value="">All statuses</option>
+              <option>Pending</option><option>Confirmed</option><option>In Progress</option>
+              <option>Completed</option><option>Cancelled</option>
+            </select>
+            <button class="btn btn-ghost" id="btnClearFilter">Clear</button>
+          </div>
+        </header>
+        <div id="appointmentsList" class="appt-list"></div>
+      </section>
+
+      <!-- CALENDAR -->
+      <section id="page-calendar" class="page">
+        <header class="page-header">
+          <h1>Calendar</h1>
+          <div class="filters">
+            <button class="btn btn-ghost" id="calPrev">&larr;</button>
+            <span id="calLabel" class="cal-label"></span>
+            <button class="btn btn-ghost" id="calNext">&rarr;</button>
+            <button class="btn btn-ghost" id="calToday">Today</button>
+            <span class="btn-group">
+              <button class="btn btn-ghost active" id="calViewDay">Day</button>
+              <button class="btn btn-ghost" id="calViewWeek">Week</button>
+            </span>
+          </div>
+        </header>
+        <div id="calendarView"></div>
+      </section>
+
+      <!-- SMART PLANNER -->
+      <section id="page-planner" class="page">
+        <header class="page-header">
+          <h1>Smart Planner</h1>
+          <p class="muted">Group jobs by area and plan the day's route to cut travel time.</p>
+        </header>
+        <div class="filters">
+          <label>Date <input type="date" id="planDate" class="input"></label>
+          <label>Group radius (km) <input type="number" id="planThreshold" class="input" value="15" min="1" max="100"></label>
+          <button class="btn btn-primary" id="btnPlanGroup">Group by Area</button>
+          <button class="btn btn-ghost" id="btnPlanRoute">Show Route</button>
+          <span id="planStatus" class="muted"></span>
+        </div>
+        <div id="plannerResults"></div>
+
+        <div class="card detour-card">
+          <h2>10-Minute Detour Check</h2>
+          <p class="muted">Checking whether a new job fits the existing route for a date (extra driving time ≤ 10 minutes).</p>
+          <div class="detour-form">
+            <label>Date <input type="date" id="detourDate" class="input"></label>
+            <label>Customer <input type="text" id="detourName" class="input" placeholder="New customer name"></label>
+            <label>Location <input type="text" id="detourLocation" class="input" placeholder="e.g. Taman Sepang Jaya, Sepang"></label>
+            <button class="btn btn-ghost" id="btnDetourSearch">Search</button>
+            <div id="detourGeoResults" class="geo-results"></div>
+            <label>Start time <input type="time" id="detourTime" class="input"></label>
+            <label>Duration (min) <input type="number" id="detourDuration" class="input" value="60" min="15" max="600" step="15"></label>
+            <button class="btn btn-primary" id="btnDetourCheck">Check Detour</button>
+          </div>
+          <div id="detourResult"></div>
+        </div>
+      </section>
+
+      <!-- CUSTOMERS -->
+      <section id="page-customers" class="page">
+        <header class="page-header">
+          <h1>Customers</h1>
+          <input type="search" id="customerSearch" class="input search" placeholder="Search customers by name, phone or address...">
+        </header>
+        <div id="customerList" class="customer-list"></div>
+      </section>
+
+      <!-- MAP -->
+      <section id="page-map" class="page">
+        <header class="page-header">
+          <h1>Map</h1>
+          <div class="filters">
+            <input type="date" id="mapDate" class="input">
+            <label class="chk"><input type="checkbox" id="mapShowRoute" checked> Show route</label>
+          </div>
+        </header>
+        <div id="mapView" class="map-container"></div>
+        <div id="mapLegend" class="map-legend"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Appointment modal -->
+  <div class="modal-backdrop" id="modalBackdrop">
+    <div class="modal">
+      <h2 id="modalTitle">New Appointment</h2>
+      <form id="apptForm" class="appt-form">
+        <input type="hidden" id="fId">
+        <div class="grid2">
+          <label>Customer name *<input type="text" id="fName" required maxlength="100"></label>
+          <label>Phone number *<input type="tel" id="fPhone" required pattern="[0-9+\s\-]{7,16}" placeholder="+60 12-345 6789"></label>
+        </div>
+        <label>Full address *<textarea id="fAddress" required rows="2" maxlength="300"></textarea></label>
+        <div class="grid2">
+          <label>Location / area<input type="text" id="fArea" placeholder="e.g. Sepang" maxlength="60"></label>
+          <label>Find on map
+            <div class="geo-row">
+              <input type="text" id="fGeoSearch" placeholder="Search address to pin location">
+              <button type="button" class="btn btn-ghost" id="fGeoBtn">Find</button>
+            </div>
+          </label>
+        </div>
+        <div id="fGeoResults" class="geo-results"></div>
+        <label>Plumbing job description *<textarea id="fJob" required rows="2" maxlength="300"></textarea></label>
+        <div class="grid3">
+          <label>Date *<input type="date" id="fDate" required></label>
+          <label>Start time *<input type="time" id="fTime" required></label>
+          <label>Duration (min) *<input type="number" id="fDuration" required min="15" max="600" step="15" value="60"></label>
+        </div>
+        <div class="grid2">
+          <label>Status
+            <select id="fStatus">
+              <option>Pending</option><option>Confirmed</option><option>In Progress</option>
+              <option>Completed</option><option>Cancelled</option>
+            </select>
+          </label>
+          <label>Notes<textarea id="fNotes" rows="2" maxlength="500"></textarea></label>
+        </div>
+        <p class="form-error" id="formError"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="btnCancelForm">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "plumbplan-server",
+  "version": "1.0.0",
+  "description": "PlumbPlan - appointment and route planner for independent plumbers",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "seed": "node seed.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
