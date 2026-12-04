@@ -126,6 +126,24 @@ body {
   background: var(--blue-light);
   outline: none;
 }
+
+/* clickable phone -> tel: */
+.contact-line { font-size: 14px; margin: 2px 0; }
+.phone-link {
+  color: var(--blue);
+  text-decoration: none;
+  display: inline-block;
+  padding: 4px 2px;
+  margin: -4px -2px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.phone-link:hover, .phone-link:focus-visible {
+  text-decoration: underline;
+  background: var(--blue-light);
+  outline: none;
+}
 .appt-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
 .badge {

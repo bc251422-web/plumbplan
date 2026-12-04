@@ -77,6 +77,7 @@ async function loadDashboard() {
     $('#nextAppointment').innerHTML = d.next
       ? `<div class="appt-item"><div class="appt-time">${esc(d.next.start_time)}<span class="dur">${fmtDuration(d.next.duration_minutes)}</span></div>
          <div class="appt-main"><span class="name">${esc(d.next.customer_name)}</span> — ${esc(d.next.job_description)}
+         <div class="contact-line">${phoneLink(d.next)}</div>
          <div class="area">${addressLink(d.next)}</div></div>
          <span class="badge ${STATUS_CLASS[d.next.status]}">${esc(d.next.status)}</span></div>`
       : '<p class="muted">No more appointments today. Time for a cup of kopi! ☕</p>';
@@ -103,12 +104,25 @@ function addressLink(a) {
   return `<a class="addr-link" href="${href}" target="_blank" rel="noopener" title="Open in Google Maps">📍 ${label}${esc(addr)}</a>`;
 }
 
+// Clickable phone link (tel:). The dial string keeps only digits, a leading +,
+// and converts a Malaysian domestic 01-prefix to +60 so tel: works reliably;
+// the DISPLAYED text is always the number exactly as saved, unchanged.
+function phoneLink(a) {
+  const raw = (a.phone || '').trim();
+  if (!raw) return '<span class="muted">Phone number not provided</span>';
+  let dial = raw.replace(/[^\d+]/g, ''); // strip spaces, dashes, brackets — keep digits and +
+  if (/^60\d{9,10}$/.test(dial)) dial = '+' + dial;      // 60123456789 -> +60123456789
+  if (/^0\d{8,11}$/.test(dial)) dial = '+60' + dial.slice(1); // 0123456789 -> +60123456789
+  return `<a class="phone-link" href="tel:${dial}" title="Call ${esc(raw)}">📞 ${esc(raw)}</a>`;
+}
+
 function apptRow(a) {
   return `<div class="appt-item" data-id="${a.id}" data-status="${esc(a.status)}">
     <div class="appt-time">${esc(a.start_time)}<span class="dur">${fmtDuration(a.duration_minutes)}</span></div>
     <div class="appt-main">
       <span class="name">${esc(a.customer_name)}</span> <span class="badge ${STATUS_CLASS[a.status]}">${esc(a.status)}</span>
       <div class="desc">${esc(a.job_description)}</div>
+      <div class="contact-line">${phoneLink(a)}</div>
       <div class="area">${addressLink(a)}</div>
     </div>
     <div class="appt-actions">
