@@ -109,6 +109,23 @@ body {
 .appt-main .name { font-weight: 600; }
 .appt-main .desc { margin: 2px 0; }
 .appt-main .area { color: var(--muted); font-size: 14px; }
+
+/* clickable address -> Google Maps */
+.addr-link {
+  color: var(--blue);
+  text-decoration: none;
+  display: inline-block;
+  padding: 4px 2px;           /* larger tap target on mobile */
+  margin: -4px -2px;          /* no layout shift */
+  border-radius: 4px;
+  cursor: pointer;
+  word-break: break-word;
+}
+.addr-link:hover, .addr-link:focus-visible {
+  text-decoration: underline;
+  background: var(--blue-light);
+  outline: none;
+}
 .appt-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
 .badge {

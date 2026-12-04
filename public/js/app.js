@@ -77,7 +77,7 @@ async function loadDashboard() {
     $('#nextAppointment').innerHTML = d.next
       ? `<div class="appt-item"><div class="appt-time">${esc(d.next.start_time)}<span class="dur">${fmtDuration(d.next.duration_minutes)}</span></div>
          <div class="appt-main"><span class="name">${esc(d.next.customer_name)}</span> — ${esc(d.next.job_description)}
-         <div class="area">📍 ${esc(d.next.area || d.next.address)}</div></div>
+         <div class="area">${addressLink(d.next)}</div></div>
          <span class="badge ${STATUS_CLASS[d.next.status]}">${esc(d.next.status)}</span></div>`
       : '<p class="muted">No more appointments today. Time for a cup of kopi! ☕</p>';
 
@@ -93,13 +93,23 @@ async function loadDashboard() {
   }
 }
 
+// Clickable address link to a Google Maps search for the exact saved address.
+// Returns plain text ('Address not provided') when there is no usable address.
+function addressLink(a) {
+  const addr = (a.address || '').trim();
+  if (!addr) return '<span class="muted">Address not provided</span>';
+  const href = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(addr);
+  const label = a.area ? `${esc(a.area)} · ` : '';
+  return `<a class="addr-link" href="${href}" target="_blank" rel="noopener" title="Open in Google Maps">📍 ${label}${esc(addr)}</a>`;
+}
+
 function apptRow(a) {
   return `<div class="appt-item" data-id="${a.id}" data-status="${esc(a.status)}">
     <div class="appt-time">${esc(a.start_time)}<span class="dur">${fmtDuration(a.duration_minutes)}</span></div>
     <div class="appt-main">
       <span class="name">${esc(a.customer_name)}</span> <span class="badge ${STATUS_CLASS[a.status]}">${esc(a.status)}</span>
       <div class="desc">${esc(a.job_description)}</div>
-      <div class="area">📍 ${esc(a.area || '')} · ${esc(a.address)}</div>
+      <div class="area">${addressLink(a)}</div>
     </div>
     <div class="appt-actions">
       <button class="btn btn-sm btn-ghost act-edit">Edit</button>
