@@ -1,5 +1,7 @@
 const express = require('express');
 const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
 const db = require('./db');
 const { osrmTable, osrmRoute } = require('./routing');
 
@@ -8,6 +10,139 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// ---------- attachments (photo / video upload) ----------
+
+const UPLOAD_DIR = process.env.PLUMBPLAN_UPLOADS || path.join(__dirname, 'uploads');
+const PHOTO_TYPES = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const VIDEO_TYPES = { 'video/mp4': 'mp4', 'video/quicktime': 'mov' };
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;  // 10 MB
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
+
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+// serve uploaded files (read-only; names are server-generated random IDs)
+app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d', immutable: true }));
+
+const rowToAttachment = (r) => ({
+  ...r, id: Number(r.id), appointment_id: Number(r.appointment_id), size_bytes: Number(r.size_bytes),
+  url: '/uploads/' + r.filename
+});
+
+// Minimal multipart/form-data parser (avoids extra dependencies; validates
+// content-type and size while streaming parts into buffers).
+function parseMultipart(req) {
+  return new Promise((resolve, reject) => {
+    const contentType = req.headers['content-type'] || '';
+    const m = /^multipart\/form-data;\s*boundary=(.+)$/i.exec(contentType);
+    if (!m) return reject(new Error('Expected multipart/form-data'));
+    const boundary = Buffer.from('--' + m[1]);
+    const chunks = [];
+    let total = 0;
+    // hard cap: two max-size videos plus multipart overhead
+    const CAP = 2 * MAX_VIDEO_BYTES + 10 * 1024 * 1024;
+    req.on('data', c => {
+      total += c.length;
+      if (total > CAP) { reject(new Error('Upload too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve({ buffer: Buffer.concat(chunks), boundary }));
+    req.on('error', reject);
+  });
+}
+
+function splitParts(buffer, boundary) {
+  const parts = [];
+  let start = 0;
+  while (true) {
+    const idx = buffer.indexOf(boundary, start);
+    if (idx === -1) break;
+    if (start > 0) {
+      // previous part ends 2 bytes before this boundary (CRLF)
+      parts.push(buffer.slice(start, Math.max(start, idx - 2)));
+    }
+    // skip boundary line and its CRLF
+    start = idx + boundary.length + 2;
+    // a closing boundary is followed by '--'
+    if (buffer.slice(start, start + 2).toString() === '--') break;
+  }
+  return parts;
+}
+
+function parsePart(part) {
+  // part = headers \r\n\r\n content
+  const headerEnd = part.indexOf('\r\n\r\n');
+  if (headerEnd === -1) return null;
+  const headerText = part.slice(0, headerEnd).toString();
+  const content = part.slice(headerEnd + 4);
+  const dispMatch = /content-disposition:\s*form-data;\s*name="([^"]*)"(?:;\s*filename="([^"]*)")?/i.exec(headerText);
+  if (!dispMatch) return null;
+  const typeMatch = /content-type:\s*([^\r\n]+)/i.exec(headerText);
+  return {
+    name: dispMatch[1],
+    filename: dispMatch[2] || null,
+    mime: typeMatch ? typeMatch[1].trim().toLowerCase() : null,
+    content
+  };
+}
+
+app.post('/api/appointments/:id/attachments', async (req, res) => {
+  const apptId = Number(req.params.id);
+  const appt = db.prepare(`SELECT id FROM appointments WHERE id = ?`).get(apptId);
+  if (!appt) return res.status(404).json({ error: 'Appointment not found' });
+
+  let parsed;
+  try {
+    parsed = await parseMultipart(req);
+  } catch (e) {
+    return res.status(413).json({ error: e.message });
+  }
+
+  const saved = [];
+  const errors = [];
+  const insert = db.prepare(`INSERT INTO attachments (appointment_id, filename, original_name, mime_type, size_bytes, kind) VALUES (?,?,?,?,?,?)`);
+
+  for (const part of splitParts(parsed.buffer, parsed.boundary)) {
+    const p = parsePart(part);
+    if (!p || !p.filename || p.content.length === 0) continue; // skip empty fields/files
+    if (!/^file\d*$/.test(p.name)) continue;
+
+    const isPhoto = PHOTO_TYPES[p.mime];
+    const isVideo = VIDEO_TYPES[p.mime];
+    if (!isPhoto && !isVideo) {
+      errors.push(`${p.filename}: unsupported file type (allowed: JPG, JPEG, PNG, WEBP, MP4, MOV)`);
+      continue;
+    }
+    const limit = isPhoto ? MAX_PHOTO_BYTES : MAX_VIDEO_BYTES;
+    if (p.content.length > limit) {
+      errors.push(`${p.filename}: too large (${(p.content.length / 1048576).toFixed(1)} MB, max ${isPhoto ? 10 : 100} MB)`);
+      continue;
+    }
+    const ext = isPhoto ? PHOTO_TYPES[p.mime] : VIDEO_TYPES[p.mime];
+    // server-generated name: never derived from user input
+    const storedName = crypto.randomBytes(16).toString('hex') + '.' + ext;
+    fs.writeFileSync(path.join(UPLOAD_DIR, storedName), p.content);
+    const info = insert.run(apptId, storedName, p.filename.slice(0, 200), p.mime, p.content.length, isPhoto ? 'photo' : 'video');
+    saved.push(rowToAttachment(db.prepare(`SELECT * FROM attachments WHERE id = ?`).get(Number(info.lastInsertRowid))));
+  }
+
+  if (!saved.length && errors.length) return res.status(400).json({ error: errors.join('; '), errors });
+  res.status(201).json({ saved, errors });
+});
+
+app.get('/api/appointments/:id/attachments', (req, res) => {
+  const rows = db.prepare(`SELECT * FROM attachments WHERE appointment_id = ? ORDER BY id`).all(Number(req.params.id));
+  res.json(rows.map(rowToAttachment));
+});
+
+app.delete('/api/attachments/:id', (req, res) => {
+  const row = db.prepare(`SELECT * FROM attachments WHERE id = ?`).get(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Attachment not found' });
+  try { fs.unlinkSync(path.join(UPLOAD_DIR, row.filename)); } catch (_) { /* file already gone */ }
+  db.prepare(`DELETE FROM attachments WHERE id = ?`).run(Number(req.params.id));
+  res.status(204).end();
+});
+
 
 // ---------- timezone-safe date helpers (machine runs at UTC+8, Malaysia) ----------
 
@@ -83,7 +218,8 @@ const rowToAppt = (r) => ({
   lng: r.lng == null ? null : Number(r.lng),
   duration_minutes: Number(r.duration_minutes),
   id: Number(r.id),
-  customer_id: r.customer_id == null ? null : Number(r.customer_id)
+  customer_id: r.customer_id == null ? null : Number(r.customer_id),
+  attachment_count: Number(db.prepare(`SELECT COUNT(*) c FROM attachments WHERE appointment_id = ?`).get(Number(r.id)).c)
 });
 
 // ---------- customers ----------

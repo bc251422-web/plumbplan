@@ -117,6 +117,7 @@ function phoneLink(a) {
 }
 
 function apptRow(a) {
+  const mediaBadge = a.attachment_count ? `<button class="btn btn-sm btn-ghost act-media" title="View photos/videos">📎 ${a.attachment_count}</button>` : '';
   return `<div class="appt-item" data-id="${a.id}" data-status="${esc(a.status)}">
     <div class="appt-time">${esc(a.start_time)}<span class="dur">${fmtDuration(a.duration_minutes)}</span></div>
     <div class="appt-main">
@@ -126,10 +127,12 @@ function apptRow(a) {
       <div class="area">${addressLink(a)}</div>
     </div>
     <div class="appt-actions">
+      ${mediaBadge}
       <button class="btn btn-sm btn-ghost act-edit">Edit</button>
       <button class="btn btn-sm btn-ghost act-status" title="Pending → Confirmed → In Progress → Completed">Status</button>
       <button class="btn btn-sm btn-danger act-del">Delete</button>
     </div>
+    <div class="appt-media" data-id="${a.id}" hidden></div>
   </div>`;
 }
 
@@ -139,8 +142,65 @@ function bindApptActions() {
     item.querySelector('.act-edit')?.addEventListener('click', () => openAppointmentForm(Number(id)));
     item.querySelector('.act-del')?.addEventListener('click', () => deleteAppointment(Number(id)));
     item.querySelector('.act-status')?.addEventListener('click', () => cycleStatus(Number(id), item));
+    item.querySelector('.act-media')?.addEventListener('click', () => toggleApptMedia(item, Number(id)));
   });
 }
+
+/* ---------------- attachments: display in rows ---------------- */
+
+async function toggleApptMedia(item, apptId) {
+  const box = item.querySelector('.appt-media');
+  if (!box.hidden) { box.hidden = true; return; }
+  box.hidden = false;
+  box.innerHTML = '<p class="muted">Loading…</p>';
+  try {
+    const files = await API.get(`/api/appointments/${apptId}/attachments`);
+    box.innerHTML = files.length ? renderMediaStrip(files, apptId) : '<p class="muted">No attachments.</p>';
+    bindMediaStrip(box, apptId);
+  } catch (e) {
+    box.innerHTML = `<p class="muted">Failed to load attachments: ${esc(e.message)}</p>`;
+  }
+}
+
+function renderMediaStrip(files, apptId) {
+  return `<div class="media-strip">${files.map(f => {
+    if (f.kind === 'photo') {
+      return `<div class="media-thumb" data-url="${esc(f.url)}" data-kind="photo" data-name="${esc(f.original_name)}">
+        <img src="${esc(f.url)}" alt="${esc(f.original_name)}" loading="lazy">
+      </div>`;
+    }
+    return `<div class="media-thumb video" data-url="${esc(f.url)}" data-kind="video" data-name="${esc(f.original_name)}">
+      <video src="${esc(f.url)}" preload="metadata" muted></video>
+      <span class="video-play">▶</span>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function bindMediaStrip(box, apptId) {
+  box.querySelectorAll('.media-thumb').forEach(el => {
+    el.addEventListener('click', () => openLightbox(el.dataset.url, el.dataset.kind, el.dataset.name));
+  });
+}
+
+/* ---------------- lightbox ---------------- */
+
+function openLightbox(url, kind, name) {
+  const content = $('#lightboxContent');
+  content.innerHTML = kind === 'video'
+    ? `<video src="${esc(url)}" controls autoplay playsinline></video><p class="muted">${esc(name)}</p>`
+    : `<img src="${esc(url)}" alt="${esc(name)}"><p class="muted">${esc(name)}</p>`;
+  $('#lightbox').classList.add('open');
+}
+$('#lightboxClose').addEventListener('click', () => {
+  $('#lightbox').classList.remove('open');
+  $('#lightboxContent').innerHTML = '';
+});
+$('#lightbox').addEventListener('click', (e) => {
+  if (e.target === $('#lightbox')) {
+    $('#lightbox').classList.remove('open');
+    $('#lightboxContent').innerHTML = '';
+  }
+});
 
 async function cycleStatus(id, item) {
   const current = item.dataset.status || 'Pending';
@@ -203,10 +263,19 @@ $('#btnClearFilter').addEventListener('click', () => {
 
 /* ---------------- appointment form (modal) ---------------- */
 
+const MEDIA_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime'];
+const MEDIA_LIMITS = { photo: 10 * 1024 * 1024, video: 100 * 1024 * 1024 };
+let mediaQueue = [];        // File objects chosen but not yet uploaded
+let existingMedia = [];     // attachments already saved to this appointment
+
 function openAppointmentForm(id = null, preset = {}) {
   pendingGeocode = null;
+  mediaQueue = [];
+  existingMedia = [];
   $('#formError').classList.remove('show');
   $('#fGeoResults').innerHTML = '';
+  $('#fMediaPreview').innerHTML = '';
+  $('#fMediaQueue').innerHTML = '';
   if (id) {
     API.get(`/api/appointments/${id}`).then(a => {
       $('#modalTitle').textContent = 'Edit Appointment';
@@ -222,6 +291,11 @@ function openAppointmentForm(id = null, preset = {}) {
       $('#fStatus').value = a.status;
       $('#fNotes').value = a.notes || '';
       if (a.lat != null) pendingGeocode = { lat: a.lat, lng: a.lng, label: a.address };
+      // load existing attachments for management (they are NOT re-uploaded on save)
+      API.get(`/api/appointments/${a.id}/attachments`).then(files => {
+        existingMedia = files;
+        renderFormMedia();
+      }).catch(() => {});
     }).catch(e => toast(e.message, true));
   } else {
     $('#modalTitle').textContent = 'New Appointment';
@@ -241,10 +315,110 @@ $('#modalBackdrop').addEventListener('click', (e) => {
   if (e.target === $('#modalBackdrop')) $('#modalBackdrop').classList.remove('open');
 });
 
+// ----- media picking (gallery / files) and camera -----
+$('#btnPickMedia').addEventListener('click', () => $('#fMediaInput').click());
+$('#btnTakePhoto').addEventListener('click', () => $('#fCameraInput').click());
+
+function queueMediaFiles(fileList) {
+  const errs = [];
+  for (const f of fileList) {
+    const isPhoto = f.type.startsWith('image/');
+    const isVideo = f.type === 'video/mp4' || f.type === 'video/quicktime';
+    if (!MEDIA_TYPES.includes(f.type)) { errs.push(`${f.name}: unsupported type`); continue; }
+    const limit = isPhoto ? MEDIA_LIMITS.photo : MEDIA_LIMITS.video;
+    if (f.size > limit) { errs.push(`${f.name}: too large (${(f.size / 1048576).toFixed(1)} MB, max ${isPhoto ? 10 : 100} MB)`); continue; }
+    mediaQueue.push(f);
+  }
+  if (errs.length) toast(errs.join('; '), true);
+  renderFormMedia();
+}
+
+$('#fMediaInput').addEventListener('change', (e) => { queueMediaFiles(e.target.files); e.target.value = ''; });
+$('#fCameraInput').addEventListener('change', (e) => { queueMediaFiles(e.target.files); e.target.value = ''; });
+
+function renderFormMedia() {
+  // existing attachments (saved server-side) with remove buttons
+  $('#fMediaPreview').innerHTML = existingMedia.length
+    ? `<p class="muted">Already uploaded:</p><div class="media-strip">` + existingMedia.map(f =>
+      f.kind === 'photo'
+        ? `<div class="media-thumb"><img src="${esc(f.url)}" alt="${esc(f.original_name)}"><button class="media-remove" data-id="${f.id}" title="Remove">✕</button></div>`
+        : `<div class="media-thumb video"><video src="${esc(f.url)}" preload="metadata" muted></video><span class="video-play">▶</span><button class="media-remove" data-id="${f.id}" title="Remove">✕</button></div>`
+    ).join('') + '</div>'
+    : '';
+
+  // new files queued for upload
+  $('#fMediaQueue').innerHTML = mediaQueue.length
+    ? `<p class="muted">To upload on save (${mediaQueue.length}):</p><div class="media-strip">` + mediaQueue.map((f, i) =>
+      f.type.startsWith('image/')
+        ? `<div class="media-thumb"><img src="${URL.createObjectURL(f)}" alt="${esc(f.name)}"><button class="media-unqueue" data-i="${i}" title="Remove">✕</button></div>`
+        : `<div class="media-thumb video"><video src="${URL.createObjectURL(f)}" preload="metadata" muted></video><span class="video-play">▶</span><button class="media-unqueue" data-i="${i}" title="Remove">✕</button></div>`
+    ).join('') + '</div>'
+    : '';
+
+  // remove an already-saved attachment (immediate server delete)
+  $$('#fMediaPreview .media-remove').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = Number(btn.dataset.id);
+      if (!confirm('Remove this attachment?')) return;
+      try {
+        await API.del(`/api/attachments/${id}`);
+        existingMedia = existingMedia.filter(f => f.id !== id);
+        renderFormMedia();
+        toast('Attachment removed');
+      } catch (err) { toast(err.message, true); }
+    });
+  });
+  // unqueue a not-yet-uploaded file (local only)
+  $$('#fMediaQueue .media-unqueue').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      mediaQueue.splice(Number(btn.dataset.i), 1);
+      renderFormMedia();
+    });
+  });
+  // click existing/new previews to view larger
+  $$('#fMediaPreview .media-thumb, #fMediaQueue .media-thumb').forEach(el => {
+    const img = el.querySelector('img');
+    const vid = el.querySelector('video');
+    if (img) el.addEventListener('click', () => openLightbox(img.src, 'photo', img.alt));
+    else if (vid) el.addEventListener('click', () => openLightbox(vid.src, 'video', ''));
+  });
+}
+
+// upload queued files to an appointment
+async function uploadMediaFor(apptId) {
+  if (!mediaQueue.length) return [];
+  const saved = [];
+  const errors = [];
+  // upload one by one so a failure doesn't lose the rest
+  for (const f of mediaQueue) {
+    const fd = new FormData();
+    fd.append('file0', f, f.name);
+    try {
+      const res = await fetch(`/api/appointments/${apptId}/attachments`, { method: 'POST', body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        errors.push(data.error || `upload failed (${res.status})`);
+      } else if (data.errors?.length) {
+        errors.push(...data.errors);
+      } else if (data.saved?.length) {
+        saved.push(...data.saved);
+      }
+    } catch (e) {
+      errors.push(`${f.name}: ${e.message}`);
+    }
+  }
+  if (errors.length) toast('Some files failed: ' + errors.join('; '), true);
+  return saved;
+}
+
 $('#apptForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const err = $('#formError');
   err.classList.remove('show');
+  const btn = $('#apptForm button[type=submit]');
+  if (mediaQueue.length) { btn.disabled = true; btn.textContent = `Saving (uploading ${mediaQueue.length} file(s))…`; }
 
   const body = {
     customer_name: $('#fName').value.trim(),
@@ -262,16 +436,26 @@ $('#apptForm').addEventListener('submit', async (e) => {
 
   const id = $('#fId').value;
   try {
+    let apptId = id;
     if (id) {
       await API.put(`/api/appointments/${id}`, body);
       toast('Appointment updated');
     } else {
-      await API.post('/api/appointments', body);
+      const created = await API.post('/api/appointments', body);
+      apptId = created.id;
       toast('Appointment saved');
     }
+    if (mediaQueue.length) {
+      await uploadMediaFor(apptId);
+      mediaQueue = [];
+    }
+    btn.disabled = false;
+    btn.textContent = 'Save';
     $('#modalBackdrop').classList.remove('open');
     refreshAll();
   } catch (e2) {
+    btn.disabled = false;
+    btn.textContent = 'Save';
     err.textContent = e2.message;
     err.classList.add('show');
   }

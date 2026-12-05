@@ -373,6 +373,69 @@ body {
 }
 .suggest-actions { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
 
+/* ---------- attachments / media ---------- */
+.media-section { display: flex; flex-direction: column; gap: 6px; }
+.media-section > label { font-size: 14px; color: var(--muted); }
+.media-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.media-hint { font-size: 12.5px; }
+.media-preview, .media-queue { display: flex; flex-direction: column; gap: 4px; }
+
+.media-strip { display: flex; gap: 8px; flex-wrap: wrap; }
+.media-thumb {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  background: var(--grey-light);
+  flex-shrink: 0;
+}
+.media-thumb img, .media-thumb video {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.media-thumb.video .video-play {
+  position: absolute;
+  inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 24px;
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0,0,0,0.6);
+  pointer-events: none;
+}
+.media-remove, .media-unqueue {
+  position: absolute;
+  top: 2px; right: 2px;
+  width: 22px; height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(20,30,45,0.75);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.media-remove:hover, .media-unqueue:hover { background: var(--red); }
+
+.appt-media { grid-column: 1 / -1; margin-top: 4px; }
+
+/* lightbox */
+#lightbox .lightbox-inner {
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 92vw;
+}
+.lightbox-close { align-self: flex-end; background: rgba(255,255,255,0.9); }
+#lightboxContent img { max-width: 90vw; max-height: 78vh; border-radius: 8px; }
+#lightboxContent video { max-width: 90vw; max-height: 78vh; border-radius: 8px; background: #000; }
+#lightboxContent .muted { color: #fff; background: rgba(20,30,45,0.6); padding: 4px 10px; border-radius: 6px; }
+
 /* ---------- responsive ---------- */
 @media (max-width: 760px) {
   .app { flex-direction: column; }

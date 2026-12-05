@@ -84,3 +84,23 @@ Render shell (`npm run seed`) — or just add real appointments through the UI.
 
 - Local runs: SQLite file lives in `server/plumbplan.db` (git-ignored).
 - Render: `PLUMBPLAN_DB=/data/plumbplan.db` on a persistent disk survives redeploys.
+
+## Photo / video attachments
+
+Appointments can carry photos and videos (JPG, JPEG, PNG, WEBP up to **10 MB**;
+MP4, MOV up to **100 MB**; multiple files per appointment).
+
+- **Storage**: files are saved to `server/uploads/` (configurable via
+  `PLUMBPLAN_UPLOADS`), stored under server-generated random names — never
+  names derived from user input. Metadata (appointment ID, original name, MIME
+  type, size, kind) lives in the `attachments` SQLite table. Large video files
+  are stored on disk, **not** inside the database.
+- On Render, set `PLUMBPLAN_UPLOADS=/data/uploads` so media lands on the
+  persistent disk and survives redeploys.
+- Uploaded files are public to anyone with the link (random 128-bit IDs make
+  guessing impractical). If you later need per-user access control, put the app
+  behind authentication.
+- **Storage limits**: local disk is yours; on Render's free tier the persistent
+  disk is 1 GB total (shared with the database). ~10,000 phone photos or a few
+  hours of compressed video. Exceeding it requires a paid plan (from ~US$1/GB
+  per month). No cloud storage credentials are involved in either case.

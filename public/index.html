@@ -166,6 +166,18 @@
         </div>
         <div id="fGeoResults" class="geo-results"></div>
         <label>Plumbing job description *<textarea id="fJob" required rows="2" maxlength="300"></textarea></label>
+        <div class="media-section">
+          <label>Photos / videos of the job</label>
+          <div class="media-buttons">
+            <button type="button" class="btn btn-ghost" id="btnPickMedia">📷 Upload Photos / Videos</button>
+            <button type="button" class="btn btn-ghost" id="btnTakePhoto" title="Take a photo with the camera">📸 Take Photo</button>
+          </div>
+          <input type="file" id="fMediaInput" multiple accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,image/jpeg,image/png,image/webp,video/mp4,video/quicktime" hidden>
+          <input type="file" id="fCameraInput" capture="environment" accept="image/jpeg,image/png,image/webp" hidden>
+          <p class="muted media-hint">JPG, PNG, WEBP up to 10 MB · MP4, MOV up to 100 MB</p>
+          <div id="fMediaPreview" class="media-preview"></div>
+          <div id="fMediaQueue" class="media-queue"></div>
+        </div>
         <div class="grid3">
           <label>Date *<input type="date" id="fDate" required></label>
           <label>Start time *<input type="time" id="fTime" required></label>
@@ -190,6 +202,14 @@
   </div>
 
   <div id="toast" class="toast"></div>
+
+  <!-- Media lightbox -->
+  <div class="modal-backdrop" id="lightbox">
+    <div class="lightbox-inner">
+      <button class="btn btn-ghost lightbox-close" id="lightboxClose">✕ Close</button>
+      <div id="lightboxContent"></div>
+    </div>
+  </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="js/api.js"></script>

@@ -8,3 +8,4 @@ server/plumbplan.db-shm
 .ghtoken*
 tunnel-url.txt
 cloudflared.log
+server/uploads/
