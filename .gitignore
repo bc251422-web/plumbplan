@@ -6,3 +6,5 @@ server/plumbplan.db-shm
 .env
 .ilmucode-token
 .ghtoken*
+tunnel-url.txt
+cloudflared.log
