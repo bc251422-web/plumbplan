@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: plumbplan
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: TZ
+        value: Asia/Kuala_Lumpur
+      - key: NODE_ENV
+        value: production
+      - key: PLUMBPLAN_DB
+        value: /data/plumbplan.db
+    disk:
+      - name: plumbplan-data
+        mountPath: /data
+        sizeGB: 1

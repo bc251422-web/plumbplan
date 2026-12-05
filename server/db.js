@@ -1,7 +1,11 @@
 const path = require('path');
+const fs = require('fs');
 const { DatabaseSync } = require('node:sqlite');
 
 const DB_PATH = process.env.PLUMBPLAN_DB || path.join(__dirname, 'plumbplan.db');
+
+// Cloud disks mount as empty directories; create them on demand.
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');

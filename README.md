@@ -59,3 +59,28 @@ keys in environment variables — never in the code.
   calculated by trying the new job at every position in the day's order and picking the best.
 - Confirmed appointment times are never changed automatically; the planner only suggests.
 - `server/plumbplan.db` is a data file and is git-ignored.
+
+## Cloud deployment (Render) — permanent public URL
+
+The repository contains `render.yaml`, so deployment is a few clicks and needs **no
+domain purchase** — Render provides a free `*.onrender.com` HTTPS URL you can bookmark:
+
+1. Go to https://render.com and sign up (free).
+2. New → Web Service → connect the GitHub repo `bc251422-web/plumbplan`.
+3. Render reads `render.yaml`: Node runtime, `server/` root, `npm install` build,
+   `npm start` run, `TZ=Asia/Kuala_Lumpur`, SQLite on a 1 GB persistent disk.
+4. Deploy. You get a URL like `https://plumbplan-xxxx.onrender.com` (customisable in
+   Settings → the subdomain part). It works from any phone or computer, and your
+   own PC does not need to stay on.
+
+The free tier sleeps the service after ~15 minutes without traffic; the first request
+afterwards takes ~30–60 s to wake it. Subsequent use is normal. A persistent disk on
+the free plan keeps the SQLite database across restarts and redeploys.
+
+To load the local sample data on the cloud instance, run the seed script once in the
+Render shell (`npm run seed`) — or just add real appointments through the UI.
+
+## Persistence
+
+- Local runs: SQLite file lives in `server/plumbplan.db` (git-ignored).
+- Render: `PLUMBPLAN_DB=/data/plumbplan.db` on a persistent disk survives redeploys.
